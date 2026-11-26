@@ -608,6 +608,8 @@ def execute_tool(
 
             try:
                 new_slot_start = datetime.fromisoformat(new_slot_start_str.replace("Z", "+00:00"))
+                if new_slot_start.tzinfo is None:
+                    new_slot_start = new_slot_start.replace(tzinfo=timezone.utc)
             except Exception:
                 return {"error": "Invalid new_slot_start format."}
 

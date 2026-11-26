@@ -188,20 +188,50 @@ def fallback_deterministic_chat(
 
     # 0.1 Check for Reschedule Intent
     if any(w in msg for w in ["reschedule", "reschedule appointment", "reschedule slot", "change time", "change date", "change appointment", "समय बदलें", "बदलें", "ಮರುಹೊಂದಿಸಿ", "ಸಮಯ ಬದಲಾಯಿಸಿ"]):
+        ref_match = re.search(r'\b([A-Z]{3,4}-\d{4}-[A-Z0-9]{4})\b', user_message, re.IGNORECASE)
+        ref_to_resched = ref_match.group(1).upper() if ref_match else None
+        appt = None
+        if ref_to_resched:
+            appt = db.query(Appointment).filter(Appointment.reference_number == ref_to_resched, Appointment.clinic_id == clinic_id).first()
+        if not appt and session.confirmed_appointment_id:
+            appt = db.query(Appointment).filter(Appointment.id == session.confirmed_appointment_id).first()
+        if not appt and session.patient_phone:
+            patient = db.query(Patient).filter(Patient.clinic_id == clinic_id, Patient.phone == session.patient_phone).first()
+            if patient:
+                appt = db.query(Appointment).filter(Appointment.clinic_id == clinic_id, Appointment.patient_id == patient.id, Appointment.status == "CONFIRMED").order_by(Appointment.created_at.desc()).first()
+
+        doc_id = appt.doctor_id if appt else (session.selected_doctor_id or (doc_records[0].id if doc_records else None))
+        svc_id = appt.service_id if appt else (session.selected_service_id or (svc_records[0].id if svc_records else None))
         target_date = date.today() + timedelta(days=2)
-        slots_res = execute_tool("get_available_slots", {"date": target_date.isoformat(), "target_date": target_date.isoformat()}, clinic_id, session, db)
+        slots_res = execute_tool("get_available_slots", {
+            "doctor_id": doc_id,
+            "service_id": svc_id,
+            "date": target_date.isoformat(),
+            "target_date": target_date.isoformat()
+        }, clinic_id, session, db)
         slots = slots_res.get("slots", [])
-        session.booking_state = "SLOT_SELECTION"
+
+        intent = dict(session.booking_intent or {})
+        resched_ref_str = appt.reference_number if appt else (ref_to_resched or "ACTIVE_APPOINTMENT")
+        intent["reschedule_ref"] = resched_ref_str
+        if appt:
+            intent["reschedule_appt_id"] = appt.id
+        session.booking_intent = intent
+        session.booking_state = "RESCHEDULE_SLOT_SELECTION"
+        session.selected_doctor_id = doc_id
+        session.selected_service_id = svc_id
         db.commit()
+
         if language == "hi":
-            reply = f"🔄 **अपॉइंटमेंट पुनर्निर्धारण (Reschedule)**:\n\nकृपया {target_date.strftime('%b %d')} के लिए नया समय स्लॉट चुनें:"
+            reply = f"🔄 **अपॉइंटमेंट पुनर्निर्धारण (Reschedule) - {resched_ref_str}**:\n\nकृपया {target_date.strftime('%b %d')} के लिए नया समय स्लॉट चुनें (कोई अतिरिक्त भुगतान नहीं लिया जाएगा):"
         elif language == "kn":
-            reply = f"🔄 **ಅಪಾಯಿಂಟ್‌ಮೆಂಟ್ ಮರುಹೊಂದಿಸುವಿಕೆ (Reschedule)**:\n\nದಯವಿಟ್ಟು {target_date.strftime('%b %d')} ರಂದು ಹೊಸ ಸಮಯದ ಸ್ಲಾಟ್ ಆಯ್ಕೆಮಾಡಿ:"
+            reply = f"🔄 **ಅಪಾಯಿಂಟ್‌ಮೆಂಟ್ ಮರುಹೊಂದಿಸುವಿಕೆ (Reschedule) - {resched_ref_str}**:\n\nದಯವಿಟ್ಟು {target_date.strftime('%b %d')} ರಂದು ಹೊಸ ಸಮಯದ ಸ್ಲಾಟ್ ಆಯ್ಕೆಮಾಡಿ (ಯಾವುದೇ ಹೆಚ್ಚುವರಿ ಶುಲ್ಕವಿಲ್ಲ):"
         else:
-            reply = f"🔄 **Reschedule Your Appointment**:\n\nPlease select your preferred new time slot for {target_date.strftime('%A, %b %d')}:"
+            reply = f"🔄 **Reschedule Appointment `{resched_ref_str}`**:\n\nPlease select your preferred new time slot for {target_date.strftime('%A, %b %d')}. (Zero additional payment will be required):"
+
         return {
             "reply": reply,
-            "booking_state": "SLOT_SELECTION",
+            "booking_state": "RESCHEDULE_SLOT_SELECTION",
             "data": {
                 "card_type": "slots",
                 "slots": slots[:8],
@@ -499,7 +529,9 @@ def fallback_deterministic_chat(
 
     # 4. Slot Selection & 5-minute Hold Request
     time_match = re.search(r'(\d{1,2}(?::\d{2})?\s*(?:am|pm))', msg) or ("hold" in msg)
-    if time_match and session.booking_state != "CONFIRMED":
+    intent_check = dict(session.booking_intent or {})
+    is_rescheduling = bool(intent_check.get("reschedule_ref") or session.booking_state == "RESCHEDULE_SLOT_SELECTION")
+    if time_match and (session.booking_state != "CONFIRMED" or is_rescheduling):
         # Resolve doctor preference
         doctor_id = session.selected_doctor_id
         chosen_doc_name = None
@@ -559,6 +591,97 @@ def fallback_deterministic_chat(
                         break
 
             slot_iso = chosen_slot.get("start_time_iso") or chosen_slot.get("start_time") or chosen_slot.get("start")
+
+            # -------------------------------------------------------------
+            # RESCHEDULE FAST-PATH: Update appointment with zero additional fee
+            # -------------------------------------------------------------
+            if is_rescheduling:
+                resched_ref = intent_check.get("reschedule_ref")
+                if not resched_ref and session.confirmed_appointment_id:
+                    old_a = db.query(Appointment).filter(Appointment.id == session.confirmed_appointment_id).first()
+                    if old_a:
+                        resched_ref = old_a.reference_number
+
+                if resched_ref:
+                    resched_res = execute_tool("reschedule_booking", {
+                        "reference_number": resched_ref,
+                        "new_slot_start": slot_iso
+                    }, clinic_id, session, db)
+
+                    if resched_res.get("success"):
+                        appt = db.query(Appointment).filter(Appointment.reference_number == resched_ref, Appointment.clinic_id == clinic_id).first()
+                        session.booking_state = "CONFIRMED"
+                        if appt:
+                            session.confirmed_appointment_id = appt.id
+                        intent = dict(session.booking_intent or {})
+                        intent.pop("reschedule_ref", None)
+                        intent.pop("reschedule_appt_id", None)
+                        session.booking_intent = intent
+                        db.commit()
+
+                        doc = db.query(Doctor).filter(Doctor.id == appt.doctor_id).first() if appt else None
+                        svc = db.query(Service).filter(Service.id == appt.service_id).first() if appt else None
+                        pat = db.query(Patient).filter(Patient.id == appt.patient_id).first() if appt else None
+                        doc_name = doc.full_name if doc else (chosen_doc_name or "Doctor")
+                        svc_name = appt.service_name_snapshot if appt else (svc.name if svc else "Consultation")
+                        pat_name = pat.full_name if pat else (session.patient_name or "Valued Patient")
+                        display_t = chosen_slot.get("display_time", "09:00 AM")
+                        formatted_time = f"{display_t} on {target_date.strftime('%a, %b %d')}"
+
+                        if language == "hi":
+                            reply = (
+                                f"🎉 **अपॉइंटमेंट सफलतापूर्वक पुनर्निर्धारित की गई!**\n\n"
+                                f"आपकी अपॉइंटमेंट नई तिथि और समय पर सफलतापूर्वक अपडेट कर दी गई है। **कोई अतिरिक्त भुगतान आवश्यक नहीं है।**\n\n"
+                                f"• संदर्भ: `{resched_ref}`\n"
+                                f"• डॉक्टर: **{doc_name}**\n"
+                                f"• नया समय: **{formatted_time}**\n\n"
+                                f"पुष्टि एसएमएस आपके पंजीकृत मोबाइल पर भेज दिया गया है।"
+                            )
+                        elif language == "kn":
+                            reply = (
+                                f"🎉 **ಅಪಾಯಿಂಟ್‌ಮೆಂಟ್ ಯಶಸ್ವಿಯಾಗಿ ಮರುಹೊಂದಿಸಲಾಗಿದೆ!**\n\n"
+                                f"ನಿಮ್ಮ ಅಪಾಯಿಂಟ್‌ಮೆಂಟ್ ಹೊಸ ಸಮಯಕ್ಕೆ ಯಶಸ್ವಿಯಾಗಿ ನವೀಕರಿಸಲಾಗಿದೆ. **ಯಾವುದೇ ಹೆಚ್ಚುವರಿ ಶುಲ್ಕವಿಲ್ಲ.**\n\n"
+                                f"• ಉಲ್ಲೇಖ: `{resched_ref}`\n"
+                                f"• ವೈದ್ಯರು: **{doc_name}**\n"
+                                f"• ಹೊಸ ಸಮಯ: **{formatted_time}**\n\n"
+                                f"ದೃಢೀಕರಣ SMS ನಿಮ್ಮ ಮೊಬೈಲ್‌ಗೆ ಕಳುಹಿಸಲಾಗಿದೆ."
+                            )
+                        else:
+                            reply = (
+                                f"🎉 **Appointment Rescheduled Successfully!**\n\n"
+                                f"Your booking has been rescheduled to your chosen time slot. **Zero additional payment required.**\n\n"
+                                f"• Reference: `{resched_ref}`\n"
+                                f"• Doctor: **{doc_name}**\n"
+                                f"• New Time: **{formatted_time}**\n\n"
+                                f"A confirmation SMS has been dispatched via Fast2SMS to your mobile phone."
+                            )
+
+                        return {
+                            "reply": reply,
+                            "booking_state": "CONFIRMED",
+                            "actions": [{"tool": "reschedule_booking", "result": resched_res}],
+                            "data": {
+                                "card_type": "booking_confirmed",
+                                "reference_number": resched_ref,
+                                "patient_name": pat_name,
+                                "doctor_name": doc_name,
+                                "service_name": svc_name,
+                                "time": formatted_time,
+                                "clinic_name": clinic_name,
+                                "google_calendar_link": resched_res.get("appointment", {}).get("google_calendar_link"),
+                                "google_calendar_event": resched_res.get("appointment", {}).get("google_calendar_event")
+                            }
+                        }
+                    else:
+                        err = resched_res.get("error", "Slot unavailable")
+                        return {
+                            "reply": f"⚠️ Could not reschedule to that slot: {err}. Please select another available slot.",
+                            "booking_state": "RESCHEDULE_SLOT_SELECTION"
+                        }
+
+            # -------------------------------------------------------------
+            # NEW BOOKING: Hold slot for 5 minutes and verify patient
+            # -------------------------------------------------------------
             hold_res = execute_tool("hold_slot", {
                 "doctor_id": doctor_id,
                 "service_id": service_id,
@@ -940,14 +1063,15 @@ def process_chat_message(
     is_otp = bool(re.search(r'\b(\d{6})\b', msg_lower))
     is_payment = any(w in msg_lower for w in ["completed", "payment", "paid", "pay now", "confirm my appointment", "confirm booking", "razorpay", "payment successful"])
     is_phone = bool(re.search(r'(\+?\d[\d\s\-]{8,15}\d)', user_message)) and not any(w in msg_lower for w in ["service", "doctor", "dentist", "cost", "price", "treatment", "what", "who", "सेवा", "ವೈದ್ಯ"])
-    is_slot_hold = msg_lower.startswith("hold ") or ("hold the" in msg_lower) or (session.booking_state == "SLOT_SELECTION" and bool(re.search(r'(\d{1,2}(?::\d{2})?\s*(?:am|pm))', msg_lower)))
+    is_slot_hold = msg_lower.startswith("hold ") or ("hold the" in msg_lower) or (session.booking_state in ["SLOT_SELECTION", "RESCHEDULE_SLOT_SELECTION"] and bool(re.search(r'(\d{1,2}(?::\d{2})?\s*(?:am|pm))', msg_lower))) or bool(session.booking_intent and session.booking_intent.get("reschedule_ref") and bool(re.search(r'(\d{1,2}(?::\d{2})?\s*(?:am|pm))', msg_lower)))
 
-    # Direct card trigger matching for doctors or services
+    # Direct card trigger matching for doctors, services, reschedule, or cancel
     is_doctor_query = any(w in msg_lower for w in ["who are the doctors", "who are doctors", "list doctors", "show doctors", "our doctors", "doctor", "doctors", "dentist", "physician", "डॉक्टर", "ವೈದ್ಯರು"])
     is_service_query = any(w in msg_lower for w in ["what services", "services do you offer", "list services", "show services", "treatments", "pricing", "cost", "fee", "fees", "सेवाएं", "ಚಿಕಿತ್ಸೆ"])
+    is_resched_or_cancel = any(w in msg_lower for w in ["reschedule", "change time", "change date", "change appointment", "समय बदलें", "बदलें", "ಮರುಹೊಂದಿಸಿ", "ಸಮಯ ಬದಲಾಯಿಸಿ", "cancel", "refund", "रद्द", "रिफंड", "ರದ್ದು"])
 
-    if is_otp or is_payment or is_phone or is_slot_hold or is_doctor_query or is_service_query:
-        logger.info(f"Fast-path transaction routed: is_otp={is_otp}, is_payment={is_payment}, is_phone={is_phone}, is_slot_hold={is_slot_hold}, is_doc={is_doctor_query}, is_svc={is_service_query}")
+    if is_otp or is_payment or is_phone or is_slot_hold or is_doctor_query or is_service_query or is_resched_or_cancel:
+        logger.info(f"Fast-path transaction routed: is_otp={is_otp}, is_payment={is_payment}, is_phone={is_phone}, is_slot_hold={is_slot_hold}, is_doc={is_doctor_query}, is_svc={is_service_query}, is_resched={is_resched_or_cancel}")
         res = fallback_deterministic_chat(clinic_id, session, user_message, db, clinic_name, language=language)
         res["language"] = language
         asst_msg_record = ChatMessage(
