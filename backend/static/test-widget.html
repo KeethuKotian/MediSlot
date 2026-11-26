@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>External Clinic Test Page — MediSlot Widget Verification</title>
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;600;700;800&display=swap" rel="stylesheet">
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: 'Plus Jakarta Sans', sans-serif;
+      background: #f8fafc;
+      color: #0f172a;
+      line-height: 1.6;
+    }
+    header {
+      background: #ffffff;
+      border-bottom: 1px solid #e2e8f0;
+      padding: 16px 32px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .logo {
+      font-size: 20px;
+      font-weight: 800;
+      color: #0284c7;
+    }
+    .container {
+      max-width: 900px;
+      margin: 40px auto;
+      padding: 0 20px;
+    }
+    .card {
+      background: #ffffff;
+      border: 1px solid #e2e8f0;
+      border-radius: 16px;
+      padding: 32px;
+      box-shadow: 0 1px 3px rgba(0,0,0,0.05);
+      margin-bottom: 24px;
+    }
+    h1 {
+      font-size: 28px;
+      font-weight: 800;
+      margin-top: 0;
+      margin-bottom: 8px;
+    }
+    .badge {
+      display: inline-block;
+      padding: 4px 10px;
+      border-radius: 20px;
+      background: #e0f2fe;
+      color: #0369a1;
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+      margin-bottom: 16px;
+    }
+    .code-box {
+      background: #0f172a;
+      color: #f1f5f9;
+      padding: 16px;
+      border-radius: 10px;
+      font-family: monospace;
+      font-size: 13px;
+      overflow-x: auto;
+    }
+  </style>
+</head>
+<body>
+
+  <header>
+    <div class="logo">XYZ Medical Clinic • Partner Site</div>
+    <div style="font-size: 12px; color: #64748b;">Simulated External Host Website</div>
+  </header>
+
+  <div class="container">
+    <div class="card">
+      <span class="badge">Part 17 & 22 Acceptance Test</span>
+      <h1>External Clinic Website Embed Test</h1>
+      <p>
+        This test HTML document demonstrates embedding the standalone MediSlot AI Booking Assistant widget on an independent website without the MediSlot React framework.
+      </p>
+
+      <h3>Embedded Widget Code:</h3>
+      <div class="code-box">
+&lt;div id="medislot-widget" data-widget-key="mwk_abcdentaldemo1234567890abcdef"&gt;&lt;/div&gt;
+&lt;script src="http://localhost:8000/static/widget.js"&gt;&lt;/script&gt;
+      </div>
+
+      <p style="margin-top: 20px; font-size: 14px; color: #475569;">
+        Notice the floating chat launcher in the bottom right corner of this screen. Click it to initiate a live conversation with the clinic's AI booking assistant!
+      </p>
+    </div>
+  </div>
+
+  <!-- MEDISLOT STANDALONE WIDGET EMBED -->
+  <div id="medislot-widget" data-widget-key="mwk_abcdentaldemo1234567890abcdef"></div>
+  <script src="/static/widget.js?v=2.6.0" data-widget-key="mwk_abcdentaldemo1234567890abcdef"></script>
+
+</body>
+</html>
