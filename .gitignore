@@ -82,3 +82,10 @@ coverage.xml
 *.cover
 .hypothesis/
 .pytest_cache/
+
+# Internal / Scratch files
+SKILL.md
+simple-widget.html
+test-widget.html
+backend/check_*.py
+backend/test_*.py

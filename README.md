@@ -1,141 +1,247 @@
-# MediSlot: Multi-Tenant AI Clinic Appointment Booking Platform
+<div align="center">
 
-MediSlot is an enterprise-grade, multi-tenant clinic appointment booking platform designed for healthcare practices. It combines a deterministic availability engine, 5-minute atomic slot holding, multi-tenant administrative portals, pluggable scheduling adapters, and an autonomous conversational AI booking assistant powered by Google GenAI.
+# 🏥 MediSlot
+### Enterprise Multi-Tenant AI Clinic Appointment Booking Platform
+
+[![Python](https://img.shields.io/badge/Python-3.12+-3776AB?style=for-the-badge&logo=python&logoColor=white)](https://python.org)
+[![FastAPI](https://img.shields.io/badge/FastAPI-0.115+-009688?style=for-the-badge&logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com)
+[![React](https://img.shields.io/badge/React-18-61DAFB?style=for-the-badge&logo=react&logoColor=black)](https://react.dev)
+[![TypeScript](https://img.shields.io/badge/TypeScript-5.6-3178C6?style=for-the-badge&logo=typescript&logoColor=white)](https://typescriptlang.org)
+[![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16-336791?style=for-the-badge&logo=postgresql&logoColor=white)](https://postgresql.org)
+[![TailwindCSS](https://img.shields.io/badge/TailwindCSS-3.4-38B2AC?style=for-the-badge&logo=tailwind-css&logoColor=white)](https://tailwindcss.com)
+[![Google Gemini](https://img.shields.io/badge/Google_Gemini-AI_GenAI-4285F4?style=for-the-badge&logo=google&logoColor=white)](https://ai.google.dev)
+[![Google Calendar](https://img.shields.io/badge/Google_Calendar-API_v3-4285F4?style=for-the-badge&logo=google-calendar&logoColor=white)](https://developers.google.com/calendar)
+[![Razorpay](https://img.shields.io/badge/Razorpay-Payment_Gateway-0C2340?style=for-the-badge&logo=razorpay&logoColor=2563EB)](https://razorpay.com)
+
+<p align="center">
+  <strong>Autonomous AI Multilingual Booking Assistant • Atomic 5-Minute Slot Holds • Google Calendar Sync • Multi-Tenant RBAC • Real-Time Analytics</strong>
+</p>
+
+[Quick Start](#-quick-start) •
+[Features](#-key-features) •
+[Architecture](#-system-architecture) •
+[Embed Widget](#-embeddable-ai-chat-widget) •
+[Demo Credentials](#-demo-accounts--portals) •
+[Deployment](#-production-deployment-render--neon)
+
+</div>
 
 ---
 
-## Key Highlights
+## 🌟 Overview
 
-- **Multi-Tenant Isolation**: Complete logical data partitioning by `clinic_id` with strict RBAC.
-- **Deterministic Availability Engine**: Accurately computes availability across complex weekly shifts, lunch breaks, public holidays, doctor leaves, buffer times, and existing bookings.
-- **5-Minute Atomic Slot Holds**: Transactional row-level locking (`SELECT ... FOR UPDATE`) prevents double bookings under high concurrency.
-- **Pluggable Scheduling Adapters**:
-  - MediSlot PostgreSQL Engine
-  - Google Calendar OAuth 2.0 Adapter
-  - Mock Clinic REST API Adapter (for existing EHR/practice management software)
-- **Conversational AI Booking Assistant**: Powered by the official Google GenAI SDK (`google-genai`) with 16 strictly typed, backend-enforced function tools.
-- **Phone OTP Verification**: Integrated with Twilio Verify, featuring an automatic Development Simulator fallback (`123456`).
-- **Payments**: Razorpay integration with cryptographic HMAC-SHA256 signature verification.
-- **Embeddable Chat Widget**: Lightweight, zero-dependency vanilla JS widget (`widget.js`) with isolated CSS for embedding on any third-party website.
-- **Comprehensive Administration**:
-  - Public marketing site (Home, Features, How It Works, For Clinics, About, Contact).
-  - Clinic Admin Portal with an 8-step guided Onboarding Wizard.
-  - Platform Admin Portal for global system oversight and clinic management.
+**MediSlot** is a complete, enterprise-ready multi-tenant SaaS platform built for healthcare practices, dental clinics, and specialized doctor networks. It bridges modern clinic management with an autonomous conversational AI booking assistant that talks to patients in **English, Hindi, and Kannada**, verifies phone numbers with OTP, books and reschedules time slots, syncs events directly to doctor calendars, and accepts payments via Razorpay.
 
 ---
 
-## Architecture Overview
+## 🚀 Key Features
+
+### 🤖 Autonomous Multilingual AI Booking Assistant
+- **Triple Language Support**: Fluent voice and chat in **English**, **हिन्दी (Hindi)**, and **ಕನ್ನಡ (Kannada)**.
+- **Speech-to-Text (STT) & Neural Voice (TTS)**: Continuous voice input with native pronunciation streaming.
+- **Deterministic Tool Calling**: Backed by Google Gemini GenAI SDK (`google-genai`) with strictly enforced function tools.
+- **Smart Intent Routing**: Instant detection of Doctor searches, Service queries, Time slots, Cancellations, Reschedules, and Refunds.
+
+### ⏱️ Atomic 5-Minute Concurrency Slot Holding
+- Prevents double bookings under heavy traffic using transactional row-level locking (`SELECT ... FOR UPDATE`).
+- Holds reservations for exactly 5 minutes with a live countdown timer before releasing or confirming.
+
+### 📅 Automatic Google Calendar Sync (API v3)
+- Real OAuth 2.0 connection per clinic.
+- When an appointment is confirmed, it is automatically pushed to the doctor's Google Calendar with timezone accuracy, patient contact info, and meet details.
+
+### 💳 Payments & Indian SMS Gateway
+- **Razorpay Integration**: Supports UPI QR, Cards, NetBanking, and Wallets with HMAC-SHA256 signature verification.
+- **Fast2SMS / Twilio Gateway**: Instant 6-digit OTP delivery and SMS confirmation receipts.
+
+### 🏢 Multi-Tenant Isolation & Portals
+- **Tenant Partitioning**: Strict logical separation of clinic data by `clinic_id`.
+- **Clinic Admin Portal**: 8-step Onboarding Wizard, Doctor caselists, Custom schedules, Breaks, Services, and Integrations.
+- **Platform Superadmin Portal**: Cross-tenant visibility, clinic activation/suspension, and macro analytics.
+
+---
+
+## 📐 System Architecture
 
 ```text
-                               ┌────────────────────────────────┐
-                               │   External Patient Website     │
-                               │  (Embeds widget.js via key)    │
-                               └───────────────┬────────────────┘
-                                               │
-                                               ▼
-┌───────────────────────────┐      ┌────────────────────────────┐
-│   Public Marketing Site   │      │   Conversational AI Widget │
-│    & Admin Web Portals    │◄────►│   (Slot Search, Holds, OTP)│
-│  (React 18 + TS + Vite)   │      └───────────┬────────────────┘
-└─────────────┬─────────────┘                  │
-              │                                │
-              ▼                                ▼
-┌───────────────────────────────────────────────────────────────┐
-│                    FastAPI Backend (v1 API)                   │
-│   ├── Tenant Isolation Middleware & RBAC                      │
-│   ├── Deterministic Availability & 5-Min Hold Engine         │
-│   ├── Google GenAI Tool Dispatcher (16 Allowlisted Tools)     │
-│   └── Pluggable Scheduling Adapters                           │
-└───────────────────────────────┬───────────────────────────────┘
-                                │
-                                ▼
-┌───────────────────────────────────────────────────────────────┐
-│               PostgreSQL Database (Docker Engine)             │
-│   ├── Clinics, Admins, Doctors, Schedules, Services           │
-│   ├── Atomic Slot Holds (Row-Locked) & Confirmed Bookings     │
-│   └── Audit Logs, Chat Sessions & Payment Transactions        │
-└───────────────────────────────────────────────────────────────┘
+                                 ┌─────────────────────────────────┐
+                                 │    Patient / Public Web App     │
+                                 │   (Vite + React 18 + Tailwind)  │
+                                 └───────────────┬─────────────────┘
+                                                 │
+                                                 ▼
+┌───────────────────────────┐        ┌───────────────────────────────┐
+│   Clinic Admin Portal     │        │  Autonomous AI Chat Widget    │
+│  & Platform Superadmin    │◄──────►│  (Doctors, Slots, OTP, Pay)   │
+│  (Role-Based Dashboard)   │        └───────────────┬───────────────┘
+└─────────────┬─────────────┘                        │
+              │                                      │
+              ▼                                      ▼
+┌────────────────────────────────────────────────────────────────────┐
+│                    FastAPI Backend (REST API v1)                   │
+│   ├── Multi-Tenant Isolation & JWT Auth Refresh Queue              │
+│   ├── Deterministic Availability Engine & 5-Min Row Holds          │
+│   ├── Google Gemini GenAI Tool Dispatcher                          │
+│   ├── Google Calendar API v3 Event Sync Adapter                    │
+│   └── Razorpay & Fast2SMS Gateways                                 │
+└─────────────────────────────────┬──────────────────────────────────┘
+                                  │
+                                  ▼
+┌────────────────────────────────────────────────────────────────────┐
+│                  PostgreSQL Database Engine (v16)                  │
+│   ├── Clinics, Admins, Doctors, Schedules, Services, Breaks        │
+│   ├── Row-Locked Slot Holds & Confirmed Appointment Tickets        │
+│   └── Audit Logs, Chat Sessions & Payment Transactions             │
+└────────────────────────────────────────────────────────────────────┘
 ```
 
 ---
 
-## Quick Start Guide
+## ⚡ Quick Start
 
 ### Prerequisites
-- Docker Desktop (running)
-- Python 3.12+
-- Node.js v18+ & npm
+- **Python 3.12+**
+- **Node.js 18+** & npm
+- **Docker Desktop** (for local PostgreSQL)
 
-### 1. Database Setup
-The PostgreSQL database runs in Docker on port `5432`:
+---
+
+### 1️⃣ Start the PostgreSQL Database
 ```bash
-docker run -d --name medislot-postgres -e POSTGRES_USER=medislot -e POSTGRES_PASSWORD=medislot_secret_pwd -e POSTGRES_DB=medislot -p 5432:5432 postgres:16-alpine
+# Run PostgreSQL container on port 5432:
+docker compose up -d
 ```
 
-Run database migrations and seed data:
+---
+
+### 2️⃣ Start the FastAPI Backend
 ```bash
+# Navigate to backend directory:
 cd backend
-alembic upgrade head
+
+# Create & activate a virtual environment (optional but recommended):
+python -m venv venv
+venv\Scripts\activate       # On Windows
+# source venv/bin/activate  # On Linux/macOS
+
+# Install dependencies:
+pip install -r requirements.txt
+
+# Run migrations and seed default database accounts:
 python -m app.seed
-```
 
-### 2. Start the Backend API
-```bash
-cd backend
-python -m uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+# Start the development server:
+uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
 ```
-API Documentation will be available at: `http://localhost:8000/docs`
+> 📖 Interactive Swagger API Docs will be available at: **[http://localhost:8000/docs](http://localhost:8000/docs)**
 
-### 3. Start the Frontend Application
+---
+
+### 3️⃣ Start the React Frontend Portal
 ```bash
+# In a new terminal, navigate to frontend:
 cd frontend
+
+# Install packages:
 npm install
+
+# Start Vite dev server:
 npm run dev
 ```
-The web portal will open at: `http://localhost:5173`
-
-### 4. Test the Embeddable Widget
-Open `test-widget.html` in your browser, or start a local HTTP server:
-```bash
-python -m http.server 8080
-```
-Visit `http://localhost:8080/test-widget.html` to interact with the live AI booking widget.
+> 🌐 The Clinic Portal & Website will open at: **[http://localhost:5173](http://localhost:5173)**
 
 ---
 
-## Seed Accounts & Demo Credentials
+## 🔐 Demo Accounts & Portals
 
-| Role | Email | Password | Portal URL |
+### 1. Platform Super-Administrator
+* **URL**: [http://localhost:5173/platform/login](http://localhost:5173/platform/login)
+* **Email**: `admin@medislot.com`
+* **Password**: `AdminPassword123!`
+* **Capabilities**: System overview, cross-tenant clinic activations/suspensions, global analytics.
+
+### 2. Clinic Portals
+* **URL**: [http://localhost:5173/login](http://localhost:5173/login)
+
+| Clinic | Email | Password | Features |
 | :--- | :--- | :--- | :--- |
-| **Platform Admin** | `admin@medislot.com` | `AdminPassword123!` | `http://localhost:5173/platform/login` |
-| **Clinic Admin (ABC Dental)** | `admin@abcdental.com` | `ClinicAdmin123!` | `http://localhost:5173/login` |
-| **Clinic Admin (XYZ Medical)**| `admin@xyzmedical.com` | `ClinicAdmin123!` | `http://localhost:5173/login` |
-
-### Demo Widget Keys
-- **ABC Dental Clinic**: `mwk_abcdentaldemo1234567890abcdef`
-- **XYZ Medical Clinic**: `mwk_xyzmedicaldemo9876543210fedcba`
+| **Polali Clinic** | `keerthankotian05@gmail.com` | `ClinicAdmin123!` | Active Google Calendar Sync |
+| **ABC Dental** | `admin@abcdental.com` | `ClinicAdmin123!` | Pre-populated doctors, 21 bookings |
+| **XYZ Medical** | `admin@xyzmedical.com` | `ClinicAdmin123!` | REST adapter demo clinic |
 
 ---
 
-## Automated Verification
+## 🩺 Embeddable AI Chat Widget
 
-Run the full automated test suite (8 tests covering auth, tenant isolation, concurrency holds, and the 26-step master lifecycle):
+You can embed the MediSlot AI Assistant on **any website** (WordPress, HTML, Next.js, Shopify) using two lines of code:
+
+```html
+<!-- Place before closing </body> tag -->
+<div id="medislot-widget" data-widget-key="YOUR_CLINIC_WIDGET_KEY"></div>
+<script src="http://localhost:8000/static/widget.js"></script>
+```
+
+> **Demo Widget Keys**:
+> - ABC Dental: `mwk_abcdentaldemo1234567890abcdef`
+> - XYZ Medical: `mwk_xyzmedicaldemo9876543210fedcba`
+
+---
+
+## 🚀 Production Deployment (Render + Neon)
+
+The repository includes a ready-to-deploy **`render.yaml`** blueprint for Render.
+
+### Easiest 100% Free Production Stack:
+1. **Database**: Create a permanent free PostgreSQL database at **[Neon.tech](https://neon.tech/)** (never expires).
+2. **Web & Frontend**:
+   - Push this repository to GitHub.
+   - Go to **[Render.com](https://render.com/)** ➔ **New +** ➔ **Blueprint**.
+   - Select your GitHub repo. Render will automatically configure the FastAPI service and Vite static site!
+   - Paste your Neon `DATABASE_URL` in the Render environment variables.
+3. **Google OAuth**: Add your live backend callback URL (`https://your-backend.onrender.com/api/v1/clinic/integrations/google/callback`) to Google Cloud Console.
+
+---
+
+## 🧪 Automated Testing
+
+MediSlot comes with a comprehensive pytest test suite covering authentication, tenant isolation, concurrent slot holding, and booking lifecycles:
 
 ```bash
 cd backend
-python -m pytest -v
+pytest -v
 ```
 
 ---
 
-## Documentation Index
+## 📁 Repository Structure
 
-- [Architecture Guide](file:///d:/projects/MediSlot/docs/ARCHITECTURE.md) - System architecture, multi-tenant boundaries, and data flow.
-- [Database Schema Reference](file:///d:/projects/MediSlot/docs/DATABASE.md) - Entity models, tables, indexes, and relationships.
-- [REST API Reference](file:///d:/projects/MediSlot/docs/API.md) - Full endpoint catalog, request/response formats, error codes.
-- [Setup & Deployment Guide](file:///d:/projects/MediSlot/docs/SETUP.md) - Step-by-step installation and production configuration.
-- [Environment Variables Guide](file:///d:/projects/MediSlot/docs/ENVIRONMENT.md) - Complete documentation of every env var and key.
-- [Integrations Guide](file:///d:/projects/MediSlot/docs/INTEGRATIONS.md) - Google Calendar, Twilio, Razorpay, and Mock Clinic specs.
-- [Security & Tenant Isolation](file:///d:/projects/MediSlot/docs/SECURITY.md) - Argon2id, PyJWT, row-level locking, and injection defense.
-- [Testing & Verification](file:///d:/projects/MediSlot/docs/TESTING.md) - Test suite structure and verification commands.
-- [Implementation Status](file:///d:/projects/MediSlot/docs/IMPLEMENTATION_STATUS.md) - Feature-by-feature completion checklist.
+```text
+MediSlot/
+├── backend/                  # FastAPI Application
+│   ├── app/
+│   │   ├── adapters/         # Google Calendar, DB, and Mock REST Adapters
+│   │   ├── ai/               # Gemini AI Service, Function Tools, Dispatcher
+│   │   ├── api/v1/           # Appointments, Clinic, Doctors, Patients, Schedules
+│   │   ├── auth/             # JWT Authentication, Refresh Token Queue, RBAC
+│   │   ├── booking/          # Availability Engine & 5-Min Slot Hold Logic
+│   │   ├── core/             # Database session, Pydantic Config, Security
+│   │   ├── integrations/     # Fast2SMS, Razorpay, Twilio Clients
+│   │   └── models/           # SQLAlchemy Data Models
+│   ├── static/               # Standalone embeddable widget.js & test pages
+│   └── tests/                # Automated pytest test suite
+├── frontend/                 # React 18 + Vite + Tailwind Web Application
+│   ├── src/
+│   │   ├── context/          # Auth Context with automatic session persistence
+│   │   ├── layouts/          # Clinic, Platform, and Public Layouts
+│   │   ├── pages/            # Dashboard, Appointments, Doctors, Onboarding
+│   │   └── services/         # Axios API client with refresh interceptors
+├── docs/                     # Full technical architecture & API specifications
+├── docker-compose.yml        # Local PostgreSQL container configuration
+├── render.yaml               # 1-Click production cloud deployment blueprint
+└── README.md                 # Project documentation
+```
+
+---
+
+## 📄 License
+This project is licensed under the MIT License.
