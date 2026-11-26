@@ -8,6 +8,7 @@ import os
 
 from app.core.config import settings
 from app.core.database import engine
+from app.models import Base
 from app.seed import seed_database
 from app.auth.routes import router as auth_router
 from app.api.v1.clinic import router as clinic_router
@@ -26,9 +27,18 @@ logger = logging.getLogger("medislot")
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     logger.info("Initializing MediSlot Backend...")
-    # Seed database if needed
+    # 1. Ensure all database tables exist in target PostgreSQL database
+    try:
+        logger.info("Verifying and creating database tables...")
+        Base.metadata.create_all(bind=engine)
+        logger.info("Database tables initialized successfully.")
+    except Exception as e:
+        logger.error(f"Database table initialization error: {e}")
+
+    # 2. Seed database if needed
     try:
         seed_database()
+        logger.info("Database seeded successfully.")
     except Exception as e:
         logger.warning(f"Seed note: {e}")
 
