@@ -4,7 +4,7 @@ from datetime import datetime, timezone, timedelta
 from typing import Dict, Any
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
-from app.core.database import get_db, get_utc_now
+from app.core.database import get_db, get_utc_now, to_utc, is_past
 from app.core.config import settings
 from app.core.security import (
     hash_password,
@@ -200,7 +200,7 @@ def verify_clinic(req: VerifyRequest, db: Session = Depends(get_db)) -> TokenRes
     if not record:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="No active verification code found.")
 
-    if get_utc_now() > record.expires_at:
+    if is_past(record.expires_at):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Verification code has expired.")
 
     if record.attempts_count >= 5:

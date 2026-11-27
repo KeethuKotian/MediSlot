@@ -7,7 +7,7 @@ from typing import Dict, Any, List, Optional
 from datetime import datetime, timezone, timedelta
 from fastapi import APIRouter, Depends, HTTPException, Query, status, Header, Response
 from sqlalchemy.orm import Session
-from app.core.database import get_db, get_utc_now
+from app.core.database import get_db, get_utc_now, to_utc, is_past
 from app.models.clinic import Clinic, ClinicWidget, ClinicSettings
 from app.models.doctor import Doctor, DoctorService
 from app.models.service import Service
@@ -201,7 +201,7 @@ def send_chat_message(
     if not session:
         raise HTTPException(status_code=404, detail="Chat session expired or not found")
 
-    if get_utc_now() > session.expires_at:
+    if is_past(session.expires_at):
         raise HTTPException(status_code=400, detail="Chat session has expired. Please refresh the page.")
 
     # Process message through Gemini AI + local tool dispatcher
@@ -231,7 +231,7 @@ def create_payment_order(
     if not hold or hold.status != "HELD":
         raise HTTPException(status_code=400, detail="Active slot hold not found or already expired")
 
-    if get_utc_now() > hold.expires_at:
+    if is_past(hold.expires_at):
         raise HTTPException(status_code=400, detail="Slot hold has expired. Please select a slot again.")
 
     service = db.query(Service).filter(Service.id == hold.service_id).first()

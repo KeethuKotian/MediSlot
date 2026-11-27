@@ -16,7 +16,7 @@ from app.models.chat import ChatSession, ChatMessage
 from app.models.appointment import Appointment, SlotHold
 from app.models.payment import Payment
 from app.models.patient import Patient
-from app.core.database import get_utc_now
+from app.core.database import get_utc_now, to_utc, is_past
 import secrets
 
 logger = logging.getLogger(__name__)
@@ -351,6 +351,7 @@ def fallback_deterministic_chat(
     Intelligent deterministic conversational assistant with rich UI template data and Multilingual support (English, Hindi, Kannada).
     """
     msg = user_message.strip().lower()
+    clinic = db.query(Clinic).filter(Clinic.id == clinic_id).first()
 
     # Fetch verified doctors & services for clinic
     doc_records = db.query(Doctor).filter(Doctor.clinic_id == clinic_id, Doctor.is_active == True).all()
@@ -370,7 +371,8 @@ def fallback_deterministic_chat(
     # 0. Check for Slot Hold Expiration (5-minute timeout)
     if session.active_hold_id:
         hold = db.query(SlotHold).filter(SlotHold.id == session.active_hold_id).first()
-        if hold and hold.status == "HELD" and get_utc_now() > hold.expires_at:
+        is_paying = any(w in msg for w in ["completed", "payment", "paid", "pay now", "confirm", "razorpay"])
+        if hold and hold.status == "HELD" and is_past(hold.expires_at) and not is_paying and session.booking_state != "PAYMENT_PENDING":
             hold.status = "EXPIRED"
             session.active_hold_id = None
             session.booking_state = "SLOT_SELECTION"
@@ -1320,13 +1322,21 @@ def process_chat_message(
     is_phone = bool(re.search(r'(\+?\d[\d\s\-]{8,15}\d)', user_message)) and not any(w in msg_lower for w in ["service", "doctor", "dentist", "cost", "price", "treatment", "what", "who", "सेवा", "ವೈದ್ಯ"])
     is_slot_hold = msg_lower.startswith("hold ") or ("hold the" in msg_lower) or (session.booking_state in ["SLOT_SELECTION", "RESCHEDULE_SLOT_SELECTION"] and bool(re.search(r'(\d{1,2}(?::\d{2})?\s*(?:am|pm))', msg_lower))) or bool(session.booking_intent and session.booking_intent.get("reschedule_ref") and bool(re.search(r'(\d{1,2}(?::\d{2})?\s*(?:am|pm))', msg_lower)))
 
-    # Direct card trigger matching for doctors, services, reschedule, or cancel
+    # Direct card trigger matching for doctors, services, reschedule, cancel, or slot availability
     is_doctor_query = any(w in msg_lower for w in ["who are the doctors", "who are doctors", "list doctors", "show doctors", "our doctors", "doctor", "doctors", "dentist", "physician", "डॉक्टर", "ವೈದ್ಯರು"])
     is_service_query = any(w in msg_lower for w in ["what services", "services do you offer", "list services", "show services", "treatments", "pricing", "cost", "fee", "fees", "सेवाएं", "ಚಿಕಿತ್ಸೆ"])
     is_resched_or_cancel = any(w in msg_lower for w in ["reschedule", "change time", "change date", "change appointment", "समय बदलें", "बदलें", "ಮರುಹೊಂದಿಸಿ", "ಸಮಯ ಬದಲಾಯಿಸಿ", "cancel", "refund", "रद्द", "रिफंड", "ರದ್ದು"])
+    is_slot_query = any(w in msg_lower for w in [
+        "slot", "slots", "available", "availability", "schedule", "opening", "openings", "book", "appointment",
+        "tomorrow", "today", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday",
+        "mon", "tue", "wed", "thu", "fri", "sat", "sun",
+        "सोमवार", "मंगलवार", "बुधवार", "गुरुवार", "शुक्रवार", "शनिवार", "रविवार",
+        "ಸೋಮವಾರ", "ಮಂಗಳವಾರ", "ಬುಧವಾರ", "ಗುರುವಾರ", "ಶುಕ್ರವಾರ", "ಶನಿವಾರ", "ಭಾನುವಾರ",
+        "checkup", "morning", "afternoon", "evening", "स्लॉट", "ಸ್ಲಾಟ್"
+    ])
 
-    if is_otp or is_payment or is_phone or is_slot_hold or is_doctor_query or is_service_query or is_resched_or_cancel:
-        logger.info(f"Fast-path transaction routed: is_otp={is_otp}, is_payment={is_payment}, is_phone={is_phone}, is_slot_hold={is_slot_hold}, is_doc={is_doctor_query}, is_svc={is_service_query}, is_resched={is_resched_or_cancel}")
+    if is_otp or is_payment or is_phone or is_slot_hold or is_doctor_query or is_service_query or is_resched_or_cancel or is_slot_query:
+        logger.info(f"Fast-path transaction routed: is_otp={is_otp}, is_payment={is_payment}, is_phone={is_phone}, is_slot_hold={is_slot_hold}, is_doc={is_doctor_query}, is_svc={is_service_query}, is_resched={is_resched_or_cancel}, is_slot={is_slot_query}")
         res = fallback_deterministic_chat(clinic_id, session, user_message, db, clinic_name, language=language)
         res["language"] = language
         asst_msg_record = ChatMessage(

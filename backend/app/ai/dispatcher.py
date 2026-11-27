@@ -1,7 +1,7 @@
 from typing import Dict, Any, Optional
 from datetime import datetime, date, timezone, timedelta
 from sqlalchemy.orm import Session
-from app.core.database import get_utc_now
+from app.core.database import get_utc_now, to_utc, is_past
 from app.models.clinic import Clinic, ClinicSettings
 from app.models.doctor import Doctor, DoctorService
 from app.models.service import Service
@@ -284,7 +284,8 @@ def execute_tool(
                     "expires_at": hold_result["expires_at"],
                     "message": "Slot held for 5 minutes. Please proceed with phone verification to confirm."
                 }
-            except ValueError as ve:
+            except (ValueError, Exception) as ve:
+                logger.exception("Error confirming appointment booking")
                 return {"success": False, "error": str(ve)}
 
         elif name == "release_slot":
@@ -343,7 +344,7 @@ def execute_tool(
             if not pv and not fast2sms_service.check_otp(phone, code)["success"]:
                 return {"success": False, "error": "No pending verification code found for this phone number."}
 
-            if pv and get_utc_now() > pv.expires_at:
+            if pv and is_past(pv.expires_at):
                 return {"success": False, "error": "Verification code has expired."}
 
             matches = False
@@ -481,14 +482,15 @@ def execute_tool(
                     SlotHold.status == "HELD"
                 ).order_by(SlotHold.created_at.desc()).first()
 
-            if not hold:
-                return {"success": False, "error": "Hold ID not found. Please select an available slot first."}
-
-            if hold.status != "HELD" or get_utc_now() > hold.expires_at:
-                return {"success": False, "error": "Slot hold has expired. Please select an available slot again."}
-
             payment_id = args.get("payment_id")
-            if not payment_id:
+            specific_payment = None
+            if payment_id:
+                specific_payment = db.query(Payment).filter(
+                    Payment.id == payment_id,
+                    Payment.clinic_id == clinic_id
+                ).first()
+
+            if not payment_id or not specific_payment:
                 latest_payment = db.query(Payment).filter(
                     Payment.clinic_id == clinic_id
                 ).order_by(Payment.created_at.desc()).first()
@@ -497,6 +499,15 @@ def execute_tool(
                         latest_payment.status = "VERIFIED"
                         db.commit()
                     payment_id = latest_payment.id
+                    specific_payment = latest_payment
+
+            has_verified_payment = bool(specific_payment and (specific_payment.status == "VERIFIED" or settings.DEVELOPMENT_PAYMENT_MODE))
+
+            if not hold:
+                return {"success": False, "error": "Hold ID not found. Please select an available slot first."}
+
+            if (hold.status != "HELD" or is_past(hold.expires_at)) and not has_verified_payment:
+                return {"success": False, "error": "Slot hold has expired. Please select an available slot again."}
 
             try:
                 booking_result = confirm_appointment_booking(
@@ -538,7 +549,8 @@ def execute_tool(
                     "google_calendar_event": booking_result.get("google_calendar_event"),
                     "message": f"Appointment confirmed! Your reference number is {booking_result.get('reference_number')}."
                 }
-            except ValueError as ve:
+            except (ValueError, Exception) as ve:
+                logger.exception("Error confirming appointment booking")
                 return {"success": False, "error": str(ve)}
 
         elif name == "get_patient_appointments":

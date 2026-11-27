@@ -1,5 +1,5 @@
 from typing import Dict, Any, Optional
-from datetime import datetime
+from datetime import datetime, timezone
 from sqlalchemy.orm import Session
 from app.models.notification import NotificationLog
 from app.integrations.fast2sms_client import fast2sms_service
