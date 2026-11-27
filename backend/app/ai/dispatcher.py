@@ -177,7 +177,10 @@ def execute_tool(
 
             if session:
                 session.booking_state = "SLOT_SELECTED"
-                session.booking_intent = {"target_date": target_date.isoformat()}
+                intent = dict(session.booking_intent or {})
+                intent["target_date"] = target_date.isoformat()
+                intent["slot_date"] = target_date.isoformat()
+                session.booking_intent = intent
                 if service_id:
                     session.selected_service_id = service_id
                 if doctor_id:
@@ -233,7 +236,7 @@ def execute_tool(
 
             if not slot_start:
                 # Resolve date from session or tomorrow
-                target_date_str = session.booking_intent.get("target_date") if (session and session.booking_intent) else None
+                target_date_str = (session.booking_intent.get("slot_date") or session.booking_intent.get("target_date")) if (session and session.booking_intent) else None
                 try:
                     target_date = date.fromisoformat(target_date_str) if target_date_str else (date.today() + timedelta(days=1))
                 except Exception:

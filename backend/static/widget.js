@@ -333,6 +333,25 @@
           border: 1px solid rgba(226,232,240,0.9) !important;
           z-index: 2147483647 !important;
         }
+        @media (max-width: 640px) {
+          .ms-chat-window {
+            bottom: 0 !important;
+            left: 0 !important;
+            right: 0 !important;
+            width: 100vw !important;
+            max-width: 100vw !important;
+            height: 100% !important;
+            height: 100dvh !important;
+            max-height: 100% !important;
+            max-height: 100dvh !important;
+            border-radius: 0 !important;
+            border: none !important;
+          }
+          .ms-launcher-btn {
+            bottom: 16px !important;
+            ${isLeft ? 'left: 16px !important;' : 'right: 16px !important;'}
+          }
+        }
         .ms-chat-header {
           background: linear-gradient(135deg, var(--ms-theme, ${theme}), var(--ms-theme-dark, #0369a1)) !important;
           color: #ffffff !important;
@@ -639,7 +658,7 @@
           <div class="ms-actions-bar" id="ms-actions-bar">
             <button class="ms-pill-btn ms-pill-doctors" data-prompt-en="Who are the doctors?" data-prompt-hi="डॉक्टर कौन हैं?" data-prompt-kn="ವೈದ್ಯರು ಯಾರು?">${t.doctors_btn}</button>
             <button class="ms-pill-btn" data-prompt-en="What services do you offer?" data-prompt-hi="आप कौन सी सेवाएं प्रदान करते हैं?" data-prompt-kn="ನೀವು ಯಾವ ಸೇವೆಗಳನ್ನು ನೀಡುತ್ತೀರಿ?">${t.services_btn}</button>
-            <button class="ms-pill-btn" data-prompt-en="Show available appointment slots tomorrow" data-prompt-hi="कल के लिए उपलब्ध अपॉइंटमेंट स्लॉट दिखाएं" data-prompt-kn="ನಾಳೆಯ ಲಭ್ಯವಿರುವ ಅಪಾಯಿಂಟ್‌ಮೆಂಟ್ ಸ್ಲಾಟ್‌ಗಳನ್ನು ತೋರಿಸಿ">${t.slots_btn}</button>
+            <button class="ms-pill-btn" data-prompt-en="Show next available appointment slots" data-prompt-hi="अगले उपलब्ध अपॉइंटमेंट स्लॉट दिखाएं" data-prompt-kn="ಮುಂದಿನ ಲಭ್ಯವಿರುವ ಅಪಾಯಿಂಟ್‌ಮೆಂಟ್ ಸ್ಲಾಟ್‌ಗಳನ್ನು ತೋರಿಸಿ">${t.slots_btn}</button>
             <button class="ms-pill-btn" data-prompt-en="Book a dental checkup next Monday morning" data-prompt-hi="अगले सोमवार सुबह के लिए डेंटल चेकअप बुक करें" data-prompt-kn="ಮುಂದಿನ ಸೋಮವಾರ ಬೆಳಗ್ಗೆ ದಂತ ತಪಾಸಣೆ ಬುಕ್ ಮಾಡಿ">${t.book_btn}</button>
           </div>
 
@@ -1293,7 +1312,9 @@
           chip.innerText = `🕒 ${timeStr}`;
           chip.onclick = () => {
             activeHoldSlotTime = timeStr;
-            const prompt = t.hold_slot_prompt.replace('{time}', timeStr);
+            const prompt = (extraData && extraData.date)
+              ? `${t.hold_slot_prompt.replace('{time}', timeStr)} on ${extraData.date}`
+              : t.hold_slot_prompt.replace('{time}', timeStr);
             sendUserMessage(prompt);
           };
           slotContainer.appendChild(chip);
