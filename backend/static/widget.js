@@ -248,6 +248,7 @@
     let lastUserPhone = '';
     let lastUserName = '';
     let activeHoldSlotTime = '09:00 AM';
+    let activeHoldSlotDate = '';
     let activeDoctorName = 'Dr. Arvind Sharma';
 
     renderWidgetUI();
@@ -1299,6 +1300,36 @@
       if (role === 'assistant' && slotTimes.length > 0 && !text.includes('CONFIRMED')) {
         const slotContainer = document.createElement('div');
         slotContainer.style.cssText = 'display:flex; flex-wrap:wrap; gap:6px; margin-top:12px; padding-top:10px; border-top:1px dashed #cbd5e1;';
+
+        // 3A. Interactive Date Selection Buttons (Upcoming 3 Working Days)
+        if (extraData && Array.isArray(extraData.available_dates) && extraData.available_dates.length > 0) {
+          const dateNav = document.createElement('div');
+          dateNav.style.cssText = 'width:100%; display:flex; flex-wrap:wrap; gap:6px; margin-bottom:10px; padding-bottom:8px; border-bottom:1px solid #e2e8f0;';
+          
+          const dateHeader = document.createElement('div');
+          dateHeader.style.cssText = 'width:100%; font-size:11px; font-weight:800; color:#0369a1; margin-bottom:2px;';
+          dateHeader.innerText = (currentLanguage === 'hi') ? '📅 तारीख चुनें (अगले 3 कार्य दिवस):' :
+                                 (currentLanguage === 'kn') ? '📅 ದಿನಾಂಕ ಆಯ್ಕೆಮಾಡಿ (ಮುಂದಿನ 3 ಕೆಲಸದ ದಿನಗಳು):' :
+                                 '📅 Choose Date (Next 3 Available Working Days):';
+          dateNav.appendChild(dateHeader);
+
+          extraData.available_dates.forEach(d => {
+            const dateBtn = document.createElement('button');
+            const isSel = Boolean(d.is_selected);
+            dateBtn.style.cssText = isSel
+              ? 'background:#0284c7; color:#ffffff; border:1px solid #0284c7; padding:6px 10px; border-radius:9px; font-size:11px; font-weight:700; cursor:pointer; box-shadow:0 1px 3px rgba(2,132,199,0.3);'
+              : 'background:#f8fafc; color:#334155; border:1px solid #cbd5e1; padding:6px 10px; border-radius:9px; font-size:11px; font-weight:600; cursor:pointer; transition:all 0.15s;';
+            dateBtn.innerText = `📅 ${d.label}`;
+            dateBtn.onclick = () => {
+              sendUserMessage((currentLanguage === 'hi') ? `${d.label} के स्लॉट दिखाएं` :
+                              (currentLanguage === 'kn') ? `${d.label} ರ ಸ್ಲಾಟ್‌ಗಳನ್ನು ತೋರಿಸಿ` :
+                              `Show slots for ${d.label}`);
+            };
+            dateNav.appendChild(dateBtn);
+          });
+          slotContainer.appendChild(dateNav);
+        }
+
         const heading = document.createElement('div');
         heading.style.cssText = 'width:100%; font-size:11px; font-weight:800; color:#0369a1; margin-bottom:4px;';
         heading.innerText = t.select_slot_header;
@@ -1312,6 +1343,7 @@
           chip.innerText = `🕒 ${timeStr}`;
           chip.onclick = () => {
             activeHoldSlotTime = timeStr;
+            activeHoldSlotDate = (extraData && extraData.date) || '';
             const prompt = (extraData && extraData.date)
               ? `${t.hold_slot_prompt.replace('{time}', timeStr)} on ${extraData.date}`
               : t.hold_slot_prompt.replace('{time}', timeStr);
@@ -1549,7 +1581,19 @@
         const docN = (extraData && extraData.doctor_name) || activeDoctorName || 'Dr. Arvind Sharma';
         const patN = (extraData && extraData.patient_name) || lastUserName || 'Patient';
         const svcN = (extraData && extraData.service_name) || 'General Dental Consultation';
-        const timN = (extraData && extraData.time) || activeHoldSlotTime || 'Scheduled Slot';
+        let timN = (extraData && (extraData.time || extraData.start_time_local || extraData.start_time_display)) || '';
+        if (!timN && activeHoldSlotTime) {
+          timN = activeHoldSlotDate ? `${activeHoldSlotDate} at ${activeHoldSlotTime}` : activeHoldSlotTime;
+        }
+        if (!timN) timN = 'Scheduled Slot';
+        if (timN && timN.includes('T')) {
+          try {
+            const parsedD = new Date(timN);
+            if (!isNaN(parsedD.getTime())) {
+              timN = parsedD.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' }) + ' at ' + parsedD.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', hour12: true });
+            }
+          } catch (e) {}
+        }
         const fallbackGcal = `https://calendar.google.com/calendar/render?action=TEMPLATE&text=${encodeURIComponent(`[MediSlot] ${svcN} - ${patN}`)}&details=${encodeURIComponent(`Appointment Details:\n• Patient: ${patN}\n• Doctor: ${docN}\n• Service: ${svcN}\n• Reference: ${refCode}`)}&location=${encodeURIComponent(clinicData.clinic.name || 'Clinic')}`;
         const gcalLink = (extraData && (extraData.google_calendar_link || (extraData.google_calendar_event && (extraData.google_calendar_event.html_link || extraData.google_calendar_event.web_link)))) || fallbackGcal;
 

@@ -24,7 +24,17 @@ class NotificationService:
         service_name: str,
         slot_time: datetime
     ) -> NotificationLog:
-        time_str = slot_time.strftime("%A, %b %d at %I:%M %p")
+        from zoneinfo import ZoneInfo
+        from app.models.clinic import Clinic
+        clinic_rec = db.query(Clinic).filter(Clinic.id == clinic_id).first()
+        tz_name = clinic_rec.timezone if clinic_rec and clinic_rec.timezone else "Asia/Kolkata"
+        try:
+            c_tz = ZoneInfo(tz_name)
+        except Exception:
+            c_tz = ZoneInfo("Asia/Kolkata")
+
+        local_dt = slot_time.astimezone(c_tz) if slot_time.tzinfo else slot_time.replace(tzinfo=timezone.utc).astimezone(c_tz)
+        time_str = local_dt.strftime("%A, %b %d at %I:%M %p")
         message = (
             f"MediSlot: Dear {patient_name}, your appointment with {doctor_name} "
             f"for {service_name} is CONFIRMED for {time_str}. "
@@ -66,7 +76,17 @@ class NotificationService:
         doctor_name: str,
         new_slot_time: datetime
     ) -> NotificationLog:
-        time_str = new_slot_time.strftime("%A, %b %d at %I:%M %p")
+        from zoneinfo import ZoneInfo
+        from app.models.clinic import Clinic
+        clinic_rec = db.query(Clinic).filter(Clinic.id == clinic_id).first()
+        tz_name = clinic_rec.timezone if clinic_rec and clinic_rec.timezone else "Asia/Kolkata"
+        try:
+            c_tz = ZoneInfo(tz_name)
+        except Exception:
+            c_tz = ZoneInfo("Asia/Kolkata")
+
+        local_dt = new_slot_time.astimezone(c_tz) if new_slot_time.tzinfo else new_slot_time.replace(tzinfo=timezone.utc).astimezone(c_tz)
+        time_str = local_dt.strftime("%A, %b %d at %I:%M %p")
         message = (
             f"MediSlot: Dear {patient_name}, your appointment with {doctor_name} "
             f"has been RESCHEDULED to {time_str}. "

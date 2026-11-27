@@ -532,6 +532,8 @@ def execute_tool(
                     "doctor_name": booking_result.get("doctor_name"),
                     "service_name": booking_result.get("service_name"),
                     "start_time": booking_result.get("start_time"),
+                    "start_time_local": booking_result.get("start_time_local"),
+                    "start_time_display": booking_result.get("start_time_display"),
                     "google_calendar_link": booking_result.get("google_calendar_link"),
                     "google_calendar_event": booking_result.get("google_calendar_event"),
                     "message": f"Appointment confirmed! Your reference number is {booking_result.get('reference_number')}."

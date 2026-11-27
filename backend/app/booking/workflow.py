@@ -297,6 +297,17 @@ def confirm_appointment_booking(
     db.commit()
     db.refresh(appt)
 
+    # Format localized display time in clinic timezone
+    from zoneinfo import ZoneInfo
+    clinic_tz_name = clinic.timezone if clinic.timezone else "Asia/Kolkata"
+    try:
+        c_zone = ZoneInfo(clinic_tz_name)
+    except Exception:
+        c_zone = ZoneInfo("Asia/Kolkata")
+
+    local_start = slot_start.astimezone(c_zone) if slot_start.tzinfo else slot_start.replace(tzinfo=timezone.utc).astimezone(c_zone)
+    local_time_display = local_start.strftime("%A, %b %d at %I:%M %p")
+
     return {
         "appointment_id": appt.id,
         "reference_number": appt.reference_number,
@@ -305,6 +316,8 @@ def confirm_appointment_booking(
         "service_name": service.name,
         "fee": float(service.fee),
         "start_time": slot_start.isoformat(),
+        "start_time_local": local_time_display,
+        "start_time_display": local_time_display,
         "end_time": slot_end.isoformat(),
         "patient_name": patient.full_name,
         "patient_phone": patient.phone,

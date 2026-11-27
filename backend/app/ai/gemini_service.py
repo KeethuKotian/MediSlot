@@ -135,6 +135,44 @@ def build_gemini_tools() -> List[types.Tool]:
     return [types.Tool(function_declarations=declarations)]
 
 
+def find_upcoming_working_days(
+    clinic_id: str,
+    doctor_id: Optional[str],
+    service_id: Optional[str],
+    session: Optional[ChatSession],
+    db: Session,
+    count: int = 3
+) -> List[Dict[str, Any]]:
+    """
+    Finds the next `count` working days that actually have open slots according to clinician schedules.
+    Leaves/off-duty days (e.g. Sunday) are automatically skipped!
+    """
+    working_days = []
+    today = date.today()
+    for offset in range(0, 14):
+        check_d = today + timedelta(days=offset)
+        r = execute_tool("get_available_slots", {
+            "doctor_id": doctor_id,
+            "service_id": service_id,
+            "date": check_d.isoformat(),
+            "target_date": check_d.isoformat()
+        }, clinic_id, session, db)
+        cand_slots = r.get("slots", [])
+        if cand_slots:
+            working_days.append({
+                "date": check_d,
+                "iso": check_d.isoformat(),
+                "label": check_d.strftime("%a, %b %d"),
+                "full_label": check_d.strftime("%A, %b %d"),
+                "day_num": check_d.day,
+                "slots": cand_slots,
+                "tool_res": r
+            })
+            if len(working_days) >= count:
+                break
+    return working_days
+
+
 def resolve_and_fetch_best_slots(
     clinic_id: str,
     msg: str,
@@ -142,14 +180,15 @@ def resolve_and_fetch_best_slots(
     service_id: Optional[str],
     session: ChatSession,
     db: Session
-) -> tuple[date, List[Dict[str, Any]], Dict[str, Any]]:
+) -> tuple[date, List[Dict[str, Any]], Dict[str, Any], List[Dict[str, Any]], Optional[str]]:
     """
-    Intelligently resolves target booking date up to 7 days ahead:
+    Intelligently resolves target booking date up to 7-14 days ahead:
     - Parses explicit weekdays (Monday..Sunday in EN, HI, KN)
     - Parses relative dates (today, tomorrow, day after tomorrow, in 2 days, in 3 days)
-    - If no specific date specified or if tomorrow has no open slots (e.g. today is Saturday, tomorrow is Sunday),
-      automatically scans upcoming 4 days to find the earliest open working day (e.g. Monday).
-    - Preserves the selected slot date in session.booking_intent['slot_date'].
+    - Parses day of month numbers (e.g. '28', '29', '30', '1', '28th', '30th')
+    - Proactively computes the next 3 working days with active doctor schedules (leaving Sundays/holidays).
+    - If user requested a closed/leave day (e.g. Sunday), switches to earliest open working day (e.g. Monday) and notifies user.
+    - Preserves selected slot date in session.booking_intent['slot_date'].
     """
     days_map = {
         "monday": 0, "tuesday": 1, "wednesday": 2, "thursday": 3, "friday": 4, "saturday": 5, "sunday": 6,
@@ -159,84 +198,145 @@ def resolve_and_fetch_best_slots(
     }
 
     current_day = date.today().weekday()
-    target_date = None
+    explicit_date = None
 
-    # Check for direct ISO date format in message (e.g. 2026-11-30)
+    # 1. Check for direct ISO date format in message (e.g. 2026-11-30)
     iso_date_match = re.search(r'\b(20\d{2}-\d{2}-\d{2})\b', msg)
     if iso_date_match:
         try:
-            target_date = date.fromisoformat(iso_date_match.group(1))
+            explicit_date = date.fromisoformat(iso_date_match.group(1))
         except Exception:
-            target_date = None
+            explicit_date = None
 
-    if not target_date:
+    # 2. Check for explicit weekdays
+    if not explicit_date:
         for day_name, day_idx in days_map.items():
             if re.search(r'\b' + re.escape(day_name) + r'\b', msg):
                 days_ahead = (day_idx - current_day) % 7
                 if days_ahead == 0:
                     days_ahead = 7
-                target_date = date.today() + timedelta(days=days_ahead)
+                explicit_date = date.today() + timedelta(days=days_ahead)
                 break
 
-    if not target_date:
+    # 3. Check for relative day keywords
+    if not explicit_date:
         if any(w in msg for w in ["today", "आज", "ಇಂದು"]):
-            target_date = date.today()
+            explicit_date = date.today()
         elif any(w in msg for w in ["tomorrow", "कल", "ನಾಳೆ"]):
-            target_date = date.today() + timedelta(days=1)
+            explicit_date = date.today() + timedelta(days=1)
         elif any(w in msg for w in ["day after tomorrow", "परसों", "ನಾಡಿದ್ದು"]):
-            target_date = date.today() + timedelta(days=2)
+            explicit_date = date.today() + timedelta(days=2)
         elif "in 3 days" in msg or "3 days" in msg:
-            target_date = date.today() + timedelta(days=3)
+            explicit_date = date.today() + timedelta(days=3)
         elif "in 4 days" in msg or "4 days" in msg:
-            target_date = date.today() + timedelta(days=4)
-        elif session.booking_intent and (session.booking_intent.get("slot_date") or session.booking_intent.get("target_date")):
-            try:
-                date_str = session.booking_intent.get("slot_date") or session.booking_intent.get("target_date")
-                target_date = date.fromisoformat(date_str)
-            except Exception:
-                pass
+            explicit_date = date.today() + timedelta(days=4)
 
-    if target_date:
-        res = execute_tool("get_available_slots", {
+    # 4. Check for day-of-month numbers e.g. "on 28", "28th", "for 30", "30th", "28", "29", "30", "1", "2"
+    if not explicit_date:
+        is_time_or_phone = bool(re.search(r'\b\d{1,2}(?::\d{2})?\s*(?:am|pm)\b', msg)) or bool(re.search(r'\b\d{6,}\b', msg))
+        if not is_time_or_phone:
+            day_num_match = re.search(r'\b(?:on|for|date|day)?\s*([1-9]|[12]\d|3[01])(?:st|nd|rd|th)?(?:\s+(?:nov|dec|jan|feb|mar|november|december))?\b', msg)
+            if day_num_match:
+                cand_day = int(day_num_match.group(1))
+                for d_offset in range(30):
+                    d_cand = date.today() + timedelta(days=d_offset)
+                    if d_cand.day == cand_day:
+                        explicit_date = d_cand
+                        break
+
+    # Pre-calculate next 3 available working days (skipping leaves like Sunday)
+    working_days = find_upcoming_working_days(
+        clinic_id=clinic_id,
+        doctor_id=doctor_id,
+        service_id=service_id,
+        session=session,
+        db=db,
+        count=3
+    )
+
+    closed_note = None
+    target_date = None
+    slots = []
+    slots_res = {}
+
+    if explicit_date:
+        # Check if the requested date has open slots
+        r_explicit = execute_tool("get_available_slots", {
             "doctor_id": doctor_id,
             "service_id": service_id,
-            "date": target_date.isoformat(),
-            "target_date": target_date.isoformat()
+            "date": explicit_date.isoformat(),
+            "target_date": explicit_date.isoformat()
         }, clinic_id, session, db)
-        slots = res.get("slots", [])
-        intent = dict(session.booking_intent or {})
-        intent["slot_date"] = target_date.isoformat()
-        intent["target_date"] = target_date.isoformat()
-        session.booking_intent = intent
-        db.commit()
-        return target_date, slots, res
+        expl_slots = r_explicit.get("slots", [])
+        if expl_slots:
+            target_date = explicit_date
+            slots = expl_slots
+            slots_res = r_explicit
+        else:
+            # Requested date is closed / off-duty / leave (e.g. Sunday)
+            # Switch to earliest open working day (e.g. Monday)!
+            if working_days:
+                target_date = working_days[0]["date"]
+                slots = working_days[0]["slots"]
+                slots_res = working_days[0]["tool_res"]
+                closed_note = f"⚠️ The clinic is closed on {explicit_date.strftime('%A, %b %d')} (Weekly Leave). Showing next available slots for {target_date.strftime('%A, %b %d')}."
+            else:
+                target_date = explicit_date
+                slots = []
+                slots_res = r_explicit
+    elif session.booking_intent and (session.booking_intent.get("slot_date") or session.booking_intent.get("target_date")):
+        try:
+            date_str = session.booking_intent.get("slot_date") or session.booking_intent.get("target_date")
+            saved_date = date.fromisoformat(date_str)
+            r_saved = execute_tool("get_available_slots", {
+                "doctor_id": doctor_id,
+                "service_id": service_id,
+                "date": saved_date.isoformat(),
+                "target_date": saved_date.isoformat()
+            }, clinic_id, session, db)
+            saved_slots = r_saved.get("slots", [])
+            if saved_slots:
+                target_date = saved_date
+                slots = saved_slots
+                slots_res = r_saved
+        except Exception:
+            pass
 
-    # No explicit date requested: scan upcoming 5 days to find first working day with open slots
-    # E.g. If today is Saturday, day+1 (Sunday) is off, so it immediately surfaces Monday!
-    for offset in [1, 2, 3, 4, 0]:
-        check_d = date.today() + timedelta(days=offset)
-        res = execute_tool("get_available_slots", {
-            "doctor_id": doctor_id,
-            "service_id": service_id,
-            "date": check_d.isoformat(),
-            "target_date": check_d.isoformat()
-        }, clinic_id, session, db)
-        slots = res.get("slots", [])
-        if slots:
-            intent = dict(session.booking_intent or {})
-            intent["slot_date"] = check_d.isoformat()
-            session.booking_intent = intent
-            db.commit()
-            return check_d, slots, res
+    if not target_date:
+        if working_days:
+            target_date = working_days[0]["date"]
+            slots = working_days[0]["slots"]
+            slots_res = working_days[0]["tool_res"]
+        else:
+            target_date = date.today() + timedelta(days=1)
+            slots_res = execute_tool("get_available_slots", {
+                "doctor_id": doctor_id,
+                "service_id": service_id,
+                "date": target_date.isoformat(),
+                "target_date": target_date.isoformat()
+            }, clinic_id, session, db)
+            slots = slots_res.get("slots", [])
 
-    fallback_date = date.today() + timedelta(days=1)
-    res = execute_tool("get_available_slots", {
-        "doctor_id": doctor_id,
-        "service_id": service_id,
-        "date": fallback_date.isoformat(),
-        "target_date": fallback_date.isoformat()
-    }, clinic_id, session, db)
-    return fallback_date, res.get("slots", []), res
+    # Ensure target_date is in working_days list for UI chips
+    if not any(wd["date"] == target_date for wd in working_days):
+        working_days.insert(0, {
+            "date": target_date,
+            "iso": target_date.isoformat(),
+            "label": target_date.strftime("%a, %b %d"),
+            "full_label": target_date.strftime("%A, %b %d"),
+            "day_num": target_date.day,
+            "slots": slots,
+            "tool_res": slots_res
+        })
+
+    intent = dict(session.booking_intent or {})
+    intent["slot_date"] = target_date.isoformat()
+    intent["target_date"] = target_date.isoformat()
+    intent["slot_date_display"] = target_date.strftime('%A, %b %d')
+    session.booking_intent = intent
+    db.commit()
+
+    return target_date, slots, slots_res, working_days[:3], closed_note
 
 
 def fallback_deterministic_chat(
@@ -532,12 +632,27 @@ def fallback_deterministic_chat(
             default_svc_name = svc_records[0].name if svc_records else 'General Dental Consultation'
             doc_name = confirm_res.get('doctor_name') or (confirm_res.get('appointment', {}).get('doctor_name', default_doc_name))
             svc_name = confirm_res.get('service_name') or (confirm_res.get('appointment', {}).get('service_name', default_svc_name))
-            slot_t = confirm_res.get('start_time') or (confirm_res.get('appointment', {}).get('start_time', 'Scheduled Slot'))
-            if "T" in str(slot_t):
+            from zoneinfo import ZoneInfo
+            clinic_tz_name = clinic.timezone if clinic and clinic.timezone else "Asia/Kolkata"
+            try:
+                target_tz = ZoneInfo(clinic_tz_name)
+            except Exception:
+                target_tz = ZoneInfo("Asia/Kolkata")
+
+            raw_slot_t = confirm_res.get('start_time_local') or confirm_res.get('start_time_display') or confirm_res.get('start_time') or (confirm_res.get('appointment', {}).get('start_time', 'Scheduled Slot'))
+            slot_t = str(raw_slot_t)
+            if "T" in str(raw_slot_t):
                 try:
-                    slot_t = datetime.fromisoformat(str(slot_t).replace("Z", "+00:00")).strftime('%A, %b %d at %I:%M %p')
+                    dt = datetime.fromisoformat(str(raw_slot_t).replace("Z", "+00:00"))
+                    if dt.tzinfo is None:
+                        dt = dt.replace(tzinfo=timezone.utc)
+                    local_dt = dt.astimezone(target_tz)
+                    slot_t = local_dt.strftime('%A, %b %d at %I:%M %p')
                 except Exception:
-                    pass
+                    slot_t = str(raw_slot_t)
+            elif session.booking_intent and session.booking_intent.get("slot_time"):
+                date_part = session.booking_intent.get("slot_date_display") or (date.today() + timedelta(days=1)).strftime('%A, %b %d')
+                slot_t = f"{date_part} at {session.booking_intent.get('slot_time')}"
 
             if language == "hi":
                 reply = (
@@ -666,7 +781,7 @@ def fallback_deterministic_chat(
         if not service_id and svc_records:
             service_id = svc_records[0].id
 
-        target_date, slots, slots_res = resolve_and_fetch_best_slots(
+        target_date, slots, slots_res, working_days, closed_note = resolve_and_fetch_best_slots(
             clinic_id=clinic_id,
             msg=msg,
             doctor_id=doctor_id,
@@ -788,21 +903,26 @@ def fallback_deterministic_chat(
                 session.active_hold_id = hold_res.get("hold_id")
                 session.selected_doctor_id = doctor_id
                 session.selected_service_id = service_id
+                intent = dict(session.booking_intent or {})
+                intent["slot_time"] = display_t
+                intent["slot_date"] = target_date.isoformat()
+                intent["slot_date_display"] = target_date.strftime('%A, %b %d')
+                session.booking_intent = intent
                 db.commit()
 
                 if language == "hi":
                     reply = (
-                        f"✅ **स्लॉट सुरक्षित!** मैंने **{chosen_doc_name}** के साथ आपकी **{display_t}** की अपॉइंटमेंट को 5 मिनट के लिए सुरक्षित कर लिया है।\n\n"
+                        f"✅ **स्लॉट सुरक्षित!** मैंने **{chosen_doc_name}** के साथ आपकी **{display_t} ({target_date.strftime('%b %d')})** की अपॉइंटमेंट को 5 मिनट के लिए सुरक्षित कर लिया है।\n\n"
                         f"कृपया अपनी बुकिंग सत्यापित करने के लिए नीचे अपना **नाम और मोबाइल नंबर (+91)** दर्ज करें।"
                     )
                 elif language == "kn":
                     reply = (
-                        f"✅ **ಸ್ಲಾಟ್ ಕಾಯ್ದಿರಿಸಲಾಗಿದೆ!** **{chosen_doc_name}** ಅವರೊಂದಿಗೆ ನಿಮ್ಮ **{display_t}** ಅಪಾಯಿಂಟ್‌ಮೆಂಟ್ ಅನ್ನು 5 ನಿಮಿಷಗಳ ಕಾಲ ಕಾಯ್ದಿರಿಸಲಾಗಿದೆ.\n\n"
+                        f"✅ **ಸ್ಲಾಟ್ ಕಾಯ್ದಿರಿಸಲಾಗಿದೆ!** **{chosen_doc_name}** ಅವರೊಂದಿಗೆ ನಿಮ್ಮ **{display_t} ({target_date.strftime('%b %d')})** ಅಪಾಯಿಂಟ್‌ಮೆಂಟ್ ಅನ್ನು 5 ನಿಮಿಷಗಳ ಕಾಲ ಕಾಯ್ದಿರಿಸಲಾಗಿದೆ.\n\n"
                         f"ದಯವಿಟ್ಟು ನಿಮ್ಮ ಬುಕಿಂಗ್ ಖಚಿತಪಡಿಸಲು ಕೆಳಗೆ ನಿಮ್ಮ **ಹೆಸರು ಮತ್ತು ಮೊಬೈಲ್ ಸಂಖ್ಯೆ (+91)** ನಮೂದಿಸಿ."
                     )
                 else:
                     reply = (
-                        f"✅ **Slot Held!** I have placed an atomic 5-minute hold on your **{display_t}** appointment with **{chosen_doc_name}**.\n\n"
+                        f"✅ **Slot Held!** I have placed an atomic 5-minute hold on your **{display_t} ({target_date.strftime('%A, %b %d')})** appointment with **{chosen_doc_name}**.\n\n"
                         f"Please enter your **name and phone number (+91)** below to verify your booking."
                     )
 
@@ -814,6 +934,7 @@ def fallback_deterministic_chat(
                         "card_type": "patient_form",
                         "hold_id": hold_res.get("hold_id"),
                         "slot_time": display_t,
+                        "slot_date": target_date.strftime('%A, %b %d'),
                         "doctor_name": chosen_doc_name,
                         "doctor_id": doctor_id
                     }
@@ -821,7 +942,7 @@ def fallback_deterministic_chat(
 
     # 5. Inquire about Services
     if any(w in msg for w in ["service", "services", "offer", "treatments", "cost", "price", "pricing", "सेवाएं", "ಚಿಕಿತ್ಸೆ"]):
-        target_date, slots, slots_res = resolve_and_fetch_best_slots(
+        target_date, slots, slots_res, working_days, closed_note = resolve_and_fetch_best_slots(
             clinic_id=clinic_id,
             msg=msg,
             doctor_id=session.selected_doctor_id,
@@ -901,7 +1022,7 @@ def fallback_deterministic_chat(
 
     # 6. Inquire about Doctors
     if any(w in msg for w in ["doctor", "doctors", "dentist", "physician", "who works", "specialist", "डॉक्टर", "ವೈದ್ಯರು"]):
-        target_date, slots, slots_res = resolve_and_fetch_best_slots(
+        target_date, slots, slots_res, working_days, closed_note = resolve_and_fetch_best_slots(
             clinic_id=clinic_id,
             msg=msg,
             doctor_id=None,
@@ -1023,7 +1144,7 @@ def fallback_deterministic_chat(
         if not service_id and svc_records:
             service_id = svc_records[0].id
 
-        target_date, slots, slots_res = resolve_and_fetch_best_slots(
+        target_date, slots, slots_res, working_days, closed_note = resolve_and_fetch_best_slots(
             clinic_id=clinic_id,
             msg=msg,
             doctor_id=doctor_id,
@@ -1031,13 +1152,52 @@ def fallback_deterministic_chat(
             session=session,
             db=db
         )
+        date_chips_data = [
+            {
+                "iso": wd["iso"],
+                "label": wd["label"],
+                "full_label": wd["full_label"],
+                "day_num": wd["day_num"],
+                "is_selected": (wd["date"] == target_date)
+            } for wd in (working_days or [])[:3]
+        ]
+
         if slots:
+            lines = []
+            if closed_note:
+                if language == "hi":
+                    lines.append(f"⚠️ **क्लिनिक उस दिन बंद है (साप्ताहिक अवकाश)। अगले उपलब्ध कार्य दिवस के स्लॉट नीचे दिए गए हैं:**\n")
+                elif language == "kn":
+                    lines.append(f"⚠️ **ಆ ದಿನ ಕ್ಲಿನಿಕ್ ರಜೆ ಇರುತ್ತದೆ (ವಾರದ ರಜೆ). ಮುಂದಿನ ಲಭ್ಯವಿರುವ ಕೆಲಸದ ದಿನದ ಸ್ಲಾಟ್‌ಗಳನ್ನು ಕೆಳಗೆ ತೋರಿಸಲಾಗಿದೆ:**\n")
+                else:
+                    lines.append(f"{closed_note}\n")
+
+            if working_days:
+                if language == "hi":
+                    lines.append("📅 **आगामी उपलब्ध कार्य दिवस (Next 3 Working Days)**:")
+                    for idx, wd in enumerate(working_days[:3], 1):
+                        sel_badge = " *(चयनित)*" if wd["date"] == target_date else ""
+                        lines.append(f"• {idx}️⃣ **{format_localized_date(wd['date'], 'hi')}** ({wd['full_label']}){sel_badge}")
+                    lines.append("*(रविवार क्लिनिक अवकाश है)*\n")
+                elif language == "kn":
+                    lines.append("📅 **ಮುಂದಿನ ಲಭ್ಯವಿರುವ ಕೆಲಸದ ದಿನಗಳು (Next 3 Working Days)**:")
+                    for idx, wd in enumerate(working_days[:3], 1):
+                        sel_badge = " *(ಆಯ್ಕೆಮಾಡಲಾಗಿದೆ)*" if wd["date"] == target_date else ""
+                        lines.append(f"• {idx}️⃣ **{format_localized_date(wd['date'], 'kn')}** ({wd['full_label']}){sel_badge}")
+                    lines.append("*(ಭಾನುವಾರ ಕ್ಲಿನಿಕ್ ರಜೆ)*\n")
+                else:
+                    lines.append("📅 **Next 3 Available Working Days**:")
+                    for idx, wd in enumerate(working_days[:3], 1):
+                        sel_badge = " *(Selected)*" if wd["date"] == target_date else ""
+                        lines.append(f"• {idx}️⃣ **{wd['full_label']}**{sel_badge}")
+                    lines.append("*(Clinic is closed on Sundays / Weekly Leave)*\n")
+
             if language == "hi":
-                lines = [f"**{format_localized_date(target_date, 'hi')} ({target_date.strftime('%b %d')})** के लिए **{doc_name_match}** के साथ उपलब्ध स्लॉट:\n"]
+                lines.append(f"🕒 **{format_localized_date(target_date, 'hi')} ({target_date.strftime('%b %d')})** के लिए **{doc_name_match}** के साथ उपलब्ध स्लॉट:\n")
             elif language == "kn":
-                lines = [f"**{format_localized_date(target_date, 'kn')} ({target_date.strftime('%b %d')})** ರಂದು **{doc_name_match}** ಅವರೊಂದಿಗೆ ಲಭ್ಯವಿರುವ ಸ್ಲಾಟ್‌ಗಳು:\n"]
+                lines.append(f"🕒 **{format_localized_date(target_date, 'kn')} ({target_date.strftime('%b %d')})** ರಂದು **{doc_name_match}** ಅವರೊಂದಿಗೆ ಲಭ್ಯವಿರುವ ಸ್ಲಾಟ್‌ಗಳು:\n")
             else:
-                lines = [f"Available appointment slots for **{target_date.strftime('%A, %b %d')}** with **{doc_name_match}**:\n"]
+                lines.append(f"🕒 Available appointment slots for **{target_date.strftime('%A, %b %d')}** with **{doc_name_match}**:\n")
 
             seen_t = set()
             for s in slots:
@@ -1063,11 +1223,11 @@ def fallback_deterministic_chat(
                     break
 
             if language == "hi":
-                lines.append("\n👉 **कृपया 5 मिनट के लिए सुरक्षित करने के लिए नीचे दिए गए स्लॉट बटन पर क्लिक करें!**")
+                lines.append("\n👉 **कृपया 5 मिनट के लिए सुरक्षित करने के लिए नीचे दिए गए स्लॉट बटन पर क्लिक करें, या ऊपर दी गई तारीख चुनें!**")
             elif language == "kn":
-                lines.append("\n👉 **5 ನಿಮಿಷಗಳ ಕಾಲ ಕಾಯ್ದಿರಿಸಲು ದಯವಿಟ್ಟು ಕೆಳಗಿನ ಸ್ಲಾಟ್ ಬಟನ್ ಕ್ಲಿಕ್ ಮಾಡಿ!**")
+                lines.append("\n👉 **5 ನಿಮಿಷಗಳ ಕಾಲ ಕಾಯ್ದಿರಿಸಲು ದಯವಿಟ್ಟು ಕೆಳಗಿನ ಸ್ಲಾಟ್ ಬಟನ್ ಕ್ಲಿಕ್ ಮಾಡಿ, ಅಥವಾ ಬೇರೆ ದಿನಾಂಕ ಆಯ್ಕೆಮಾಡಿ!**")
             else:
-                lines.append("\n👉 **Click a slot button below or reply with your preferred time to reserve it for 5 minutes!**")
+                lines.append("\n👉 **Click a slot button below to reserve it for 5 minutes, or choose another date above!**")
             session.booking_state = "SLOT_SELECTION"
             db.commit()
             return {
@@ -1078,7 +1238,8 @@ def fallback_deterministic_chat(
                     "card_type": "slots",
                     "slots": slots[:8],
                     "doctor_name": doc_name_match,
-                    "date": target_date.strftime('%A, %b %d')
+                    "date": target_date.strftime('%A, %b %d'),
+                    "available_dates": date_chips_data
                 }
             }
         else:
